@@ -255,15 +255,18 @@ def _extract_single_page(page_div: Tag, page_order: int) -> Dict[str, Any]:
             standalone_footnote.decompose()
 
     paragraphs: List[str] = []
+    paragraph_htmls: List[str] = []
     for block in page_div.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote"]):
         block_text = clean_text(block.get_text(" ", strip=True))
         if block_text and (not paragraphs or paragraphs[-1] != block_text):
             paragraphs.append(block_text)
+            paragraph_htmls.append(str(block))
 
     if not paragraphs:
         fallback_text = clean_text(page_div.get_text(" ", strip=True))
         if fallback_text:
             paragraphs = [fallback_text]
+            paragraph_htmls = [str(page_div)]
 
     return {
         "element_id": element_id,
@@ -271,6 +274,7 @@ def _extract_single_page(page_div: Tag, page_order: int) -> Dict[str, Any]:
         "source_page_id": source_page_id,
         "page_order": page_order,
         "paragraphs": paragraphs,
+        "paragraph_htmls": paragraph_htmls,
         "footnotes": footnotes,
     }
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
 
-from ghaemiyeh.chunk import chunk_page_content
+from ghaemiyeh.chunk import chunk_page_content_with_html
 from ghaemiyeh.config import settings
 from ghaemiyeh.db import DatabaseManager
 from ghaemiyeh.parse import (
@@ -256,6 +256,11 @@ class GhaemiyehBookCrawler:
         book_directory.mkdir(parents=True, exist_ok=True)
 
         downloaded_html = await self.site_client.fetch_html(html_download_url)
+        html_file_path = book_directory / "book.html"
+        temp_html_path = html_file_path.with_suffix(".html.tmp")
+        temp_html_path.write_text(downloaded_html, encoding="utf-8")
+        temp_html_path.replace(html_file_path)
+
         parsed_book = parse_downloaded_book_html(downloaded_html)
         if not title and parsed_book.get("title"):
             title = parsed_book["title"]
@@ -288,6 +293,7 @@ class GhaemiyehBookCrawler:
                 continue
 
             paragraphs = page_entry.get("paragraphs") or []
+            paragraph_htmls = page_entry.get("paragraph_htmls") or []
             footnotes = page_entry.get("footnotes") or []
             if not paragraphs:
                 self.database.mark_page_status(
@@ -301,7 +307,7 @@ class GhaemiyehBookCrawler:
                 continue
 
             try:
-                chunks = chunk_page_content(paragraphs)
+                chunks = chunk_page_content_with_html(paragraphs, paragraph_htmls)
                 if not chunks:
                     self.database.mark_page_status(
                         source_book_id,
@@ -323,7 +329,7 @@ class GhaemiyehBookCrawler:
                 page_identifier = page_id_cache[page_order]
 
                 chunk_records: List[Dict[str, Any]] = []
-                for sub_order, raw_chunk in enumerate(chunks, start=1):
+                for sub_order, (raw_chunk, chunk_html) in enumerate(chunks, start=1):
                     content_text, content_fa_text, detected_lang = process_chunk_content(
                         raw_chunk,
                         default_book_language=default_language,
@@ -336,7 +342,7 @@ class GhaemiyehBookCrawler:
                         "book_id": str(book_id),
                         "content": content_text,
                         "content_fa": content_fa_text,
-                        "content_xml": None,
+                        "content_xml": chunk_html,
                         "author": author or None,
                         "meta_info": {
                             "ref_books": None,
