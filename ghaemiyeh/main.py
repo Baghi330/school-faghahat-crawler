@@ -1,0 +1,186 @@
+import argparse
+import asyncio
+import json
+import logging
+from typing import Optional
+
+from ghaemiyeh.config import settings
+from ghaemiyeh.crawler import GhaemiyehBookCrawler
+from ghaemiyeh.db import DatabaseManager
+from ghaemiyeh.site import GhaemiyehSiteClient
+
+logger = logging.getLogger("ghaemiyeh_crawler")
+
+
+def configure_logging() -> None:
+    logging.basicConfig(
+        level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+
+async def run_discover(category_id: Optional[str], limit: int) -> None:
+    database = DatabaseManager()
+    site_client = GhaemiyehSiteClient()
+    try:
+        discovered_books = await site_client.discover_books(category_id=category_id, max_books=limit)
+        for book in discovered_books:
+            database.register_book(
+                source_id=book["source_id"],
+                title=book.get("title", ""),
+                author=book.get("author", ""),
+                url=book.get("url", ""),
+            )
+            database.register_discovered_url(book.get("url", ""), book["source_id"])
+        logger.info("Discovered and registered %s books in %s", len(discovered_books), settings.SQLITE_PATH)
+    finally:
+        await site_client.close()
+        database.close()
+
+
+async def run_list_categories() -> None:
+    site_client = GhaemiyehSiteClient()
+    try:
+        categories = await site_client.list_categories()
+        logger.info("Found %s categories:", len(categories))
+        for category in categories:
+            logger.info("  id=%s | name=%s", category["id"], category["name"])
+    finally:
+        await site_client.close()
+
+
+async def run_list_books(limit: int) -> None:
+    database = DatabaseManager()
+    try:
+        books = database.list_books(limit=limit)
+        logger.info("Registered books count: %s", len(books))
+        for book in books:
+            logger.info(
+                "  book_id=%s | source_id=%s | title=%s | author=%s",
+                book.get("book_id"),
+                book.get("source_id"),
+                book.get("title"),
+                book.get("author"),
+            )
+    finally:
+        database.close()
+
+
+async def run_crawl_single(
+    source_book_id: str,
+    assigned_book_id: Optional[str],
+    category: str,
+    should_resume: bool,
+) -> None:
+    database = DatabaseManager()
+    site_client = GhaemiyehSiteClient()
+    crawler = GhaemiyehBookCrawler(database=database, site_client=site_client)
+    try:
+        result = await crawler.crawl_book(
+            source_book_id=source_book_id,
+            assigned_book_id=assigned_book_id,
+            book_category=category,
+            should_resume=should_resume,
+        )
+        logger.info("Crawl result: %s", json.dumps(result, ensure_ascii=False))
+    finally:
+        await site_client.close()
+        database.close()
+
+
+async def run_crawl_batch(category_id: Optional[str], limit: int, should_resume: bool) -> None:
+    database = DatabaseManager()
+    site_client = GhaemiyehSiteClient()
+    crawler = GhaemiyehBookCrawler(database=database, site_client=site_client)
+    try:
+        discovered_books = await site_client.discover_books(category_id=category_id, max_books=limit)
+        logger.info("Starting batch crawl for %s books...", len(discovered_books))
+        for book in discovered_books:
+            source_id = book["source_id"]
+            if should_resume and database.is_book_completed(source_id):
+                logger.info("Skipping already completed book source_id=%s", source_id)
+                continue
+            try:
+                await crawler.crawl_book(
+                    source_book_id=source_id,
+                    should_resume=should_resume,
+                )
+            except Exception as error:
+                logger.error("Failed crawling book source_id=%s: %s", source_id, error)
+    finally:
+        await site_client.close()
+        database.close()
+
+
+def build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Ghaemiyeh Digital Library Crawler")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("list-categories", help="List available categories on ghaemiyeh.com")
+
+    discover_parser = subparsers.add_parser("discover", help="Discover books from category-page")
+    discover_parser.add_argument("--category-id", type=str, default=None, help="Optional category ID")
+    discover_parser.add_argument("--limit", type=int, default=0, help="Max books to discover (0 = no limit)")
+
+    list_parser = subparsers.add_parser("list-books", help="List discovered books from SQLite")
+    list_parser.add_argument("--limit", type=int, default=50, help="Max rows to display")
+
+    crawl_parser = subparsers.add_parser("crawl", help="Crawl a single book by source_book_id")
+    crawl_parser.add_argument("--source-book-id", required=True, type=str, help="Book ID on ghaemiyeh.com")
+    crawl_parser.add_argument("--book-id", type=str, default=None, help="Optional internal book ID")
+    crawl_parser.add_argument("--category", type=str, default="", help="Optional category override")
+
+    resume_parser = subparsers.add_parser("resume", help="Resume crawling a single book")
+    resume_parser.add_argument("--source-book-id", required=True, type=str, help="Book ID on ghaemiyeh.com")
+    resume_parser.add_argument("--book-id", type=str, default=None, help="Optional internal book ID")
+    resume_parser.add_argument("--category", type=str, default="", help="Optional category override")
+
+    crawl_all_parser = subparsers.add_parser("crawl-all", help="Discover and crawl books")
+    crawl_all_parser.add_argument("--category-id", type=str, default=None, help="Optional category ID")
+    crawl_all_parser.add_argument("--limit", type=int, default=0, help="Max books to crawl")
+    crawl_all_parser.add_argument("--no-resume", action="store_true", help="Re-crawl completed books")
+
+    return parser
+
+
+def main() -> None:
+    configure_logging()
+    parser = build_argument_parser()
+    args = parser.parse_args()
+
+    if args.command == "list-categories":
+        asyncio.run(run_list_categories())
+    elif args.command == "discover":
+        asyncio.run(run_discover(category_id=args.category_id, limit=args.limit))
+    elif args.command == "list-books":
+        asyncio.run(run_list_books(limit=args.limit))
+    elif args.command == "crawl":
+        asyncio.run(
+            run_crawl_single(
+                source_book_id=args.source_book_id,
+                assigned_book_id=args.book_id,
+                category=args.category,
+                should_resume=False,
+            )
+        )
+    elif args.command == "resume":
+        asyncio.run(
+            run_crawl_single(
+                source_book_id=args.source_book_id,
+                assigned_book_id=args.book_id,
+                category=args.category,
+                should_resume=True,
+            )
+        )
+    elif args.command == "crawl-all":
+        asyncio.run(
+            run_crawl_batch(
+                category_id=args.category_id,
+                limit=args.limit,
+                should_resume=not args.no_resume,
+            )
+        )
+
+
+if __name__ == "__main__":
+    main()
