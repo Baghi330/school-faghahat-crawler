@@ -1,3 +1,4 @@
+import html as html_lib
 import json
 import logging
 import random
@@ -6,6 +7,8 @@ import string
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
+
+import httpx
 
 from ghaemiyeh.chunk import chunk_page_content_with_html
 from ghaemiyeh.config import settings
@@ -211,6 +214,96 @@ class GhaemiyehBookCrawler:
             for record in records:
                 file_handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    async def _fetch_book_from_reader_api(
+        self,
+        source_book_id: str,
+        title: str,
+        api_info: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        sections = api_info.get("sections") or []
+        raw_toc = api_info.get("toc_json") or []
+
+        section_page_to_order: Dict[Tuple[int, int], int] = {}
+        pages: List[Dict[str, Any]] = []
+        html_pages_parts: List[str] = []
+        global_page_order = 0
+
+        for section in sections:
+            section_id = int(section.get("id") or 1)
+            total_pages = int(section.get("totalPages") or 0)
+            for page_num in range(1, total_pages + 1):
+                global_page_order += 1
+                section_page_to_order[(section_id, page_num)] = global_page_order
+
+                try:
+                    page_data = await self.site_client.fetch_reader_page(source_book_id, section_id, page_num)
+                except Exception as error:
+                    logger.warning(
+                        "Failed fetching reader page %s (section=%s) of book %s: %s",
+                        page_num,
+                        section_id,
+                        source_book_id,
+                        error,
+                    )
+                    continue
+
+                if not page_data:
+                    continue
+
+                raw_text = str(page_data.get("text") or "").strip()
+                paragraphs = [" ".join(line.split()) for line in raw_text.splitlines() if line.strip()]
+                paragraph_htmls = [f"<p>{html_lib.escape(p)}</p>" for p in paragraphs]
+                source_page_id = int(page_data.get("pageId") or global_page_order)
+
+                pages.append(
+                    {
+                        "element_id": f"s{section_id}-pg{source_page_id}",
+                        "section_id": section_id,
+                        "source_page_id": source_page_id,
+                        "page_order": global_page_order,
+                        "paragraphs": paragraphs,
+                        "paragraph_htmls": paragraph_htmls,
+                        "footnotes": [],
+                    }
+                )
+                page_inner_html = "\n".join(paragraph_htmls)
+                html_pages_parts.append(f'<div class="page" id="s{section_id}-pg{source_page_id}">\n{page_inner_html}\n</div>')
+
+        section_counter = 0
+
+        def convert_toc_nodes(nodes: List[Dict[str, Any]], level: int) -> List[Dict[str, Any]]:
+            nonlocal section_counter
+            converted: List[Dict[str, Any]] = []
+            for node in nodes:
+                node_title = str(node.get("title") or "").strip()
+                if not node_title:
+                    continue
+                section_counter += 1
+                target_sec = int(node.get("sectionId") or 0)
+                target_pg = int(node.get("targetPageNumber") or 0)
+                mapped_order = section_page_to_order.get((target_sec, target_pg), target_pg if target_pg > 0 else None)
+                children = convert_toc_nodes(node.get("children") or [], level + 1)
+                converted.append(
+                    {
+                        "page_number": mapped_order,
+                        "level": level,
+                        "title": node_title,
+                        "section_order": section_counter,
+                        "children": children,
+                        "page_id": None,
+                    }
+                )
+            return converted
+
+        toc_tree = convert_toc_nodes(raw_toc, 1)
+        full_html = (
+            "<!doctype html>\n<html dir=\"rtl\" lang=\"fa\">\n<head><meta charset=\"utf-8\"/>"
+            f"<title>{html_lib.escape(title)}</title></head>\n<body>\n"
+            + "\n".join(html_pages_parts)
+            + "\n</body>\n</html>"
+        )
+        return {"toc": toc_tree, "pages": pages, "html": full_html}
+
     async def crawl_book(
         self,
         source_book_id: str,
@@ -238,8 +331,8 @@ class GhaemiyehBookCrawler:
             if api_info.get("language"):
                 default_language = str(api_info["language"]).strip() or "fa"
 
-        if not html_download_url:
-            raise RuntimeError(f"HTML download link not found for book {source_book_id}")
+        if not html_download_url and not (api_info and api_info.get("sections")):
+            raise RuntimeError(f"Neither HTML download link nor reader API sections found for book {source_book_id}")
 
         book_id = self.database.register_book(
             source_id=source_book_id,
@@ -255,18 +348,39 @@ class GhaemiyehBookCrawler:
         book_directory = Path(settings.OUTPUT_DIR) / "books" / str(book_id)
         book_directory.mkdir(parents=True, exist_ok=True)
 
-        downloaded_html = await self.site_client.fetch_html(html_download_url)
-        html_file_path = book_directory / "book.html"
-        temp_html_path = html_file_path.with_suffix(".html.tmp")
-        temp_html_path.write_text(downloaded_html, encoding="utf-8")
-        temp_html_path.replace(html_file_path)
+        downloaded_html: Optional[str] = None
+        if html_download_url:
+            try:
+                downloaded_html = await self.site_client.fetch_html(html_download_url)
+            except httpx.HTTPStatusError as status_error:
+                if status_error.response.status_code == 404 and api_info and api_info.get("sections"):
+                    logger.warning(
+                        "Download HTML returned 404 for book %s; falling back to ebook-reader API...",
+                        source_book_id,
+                    )
+                else:
+                    raise
 
-        parsed_book = parse_downloaded_book_html(downloaded_html)
-        if not title and parsed_book.get("title"):
-            title = parsed_book["title"]
+        if downloaded_html:
+            html_file_path = book_directory / "book.html"
+            temp_html_path = html_file_path.with_suffix(".html.tmp")
+            temp_html_path.write_text(downloaded_html, encoding="utf-8")
+            temp_html_path.replace(html_file_path)
 
-        toc_tree = parsed_book.get("toc", [])
-        pages = parsed_book.get("pages", [])
+            parsed_book = parse_downloaded_book_html(downloaded_html)
+            if not title and parsed_book.get("title"):
+                title = parsed_book["title"]
+            toc_tree = parsed_book.get("toc", [])
+            pages = parsed_book.get("pages", [])
+        else:
+            parsed_book = await self._fetch_book_from_reader_api(source_book_id, title, api_info or {})
+            toc_tree = parsed_book["toc"]
+            pages = parsed_book["pages"]
+            generated_html = parsed_book["html"]
+            html_file_path = book_directory / "book.html"
+            temp_html_path = html_file_path.with_suffix(".html.tmp")
+            temp_html_path.write_text(generated_html, encoding="utf-8")
+            temp_html_path.replace(html_file_path)
         headings_count = _count_toc_nodes(toc_tree)
 
         page_id_cache: Dict[int, str] = {}

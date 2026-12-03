@@ -59,8 +59,20 @@ class GhaemiyehSiteClient:
                     await asyncio.sleep(backoff_seconds)
                     continue
 
+                if 400 <= response.status_code < 500:
+                    response.raise_for_status()
+
                 response.raise_for_status()
                 return response
+
+            except httpx.HTTPStatusError as status_error:
+                if 400 <= status_error.response.status_code < 500 and status_error.response.status_code != 429:
+                    raise
+                if attempt_index + 1 == settings.MAX_RETRIES:
+                    logger.error("Request failed after %s retries: %s (%s)", settings.MAX_RETRIES, url, status_error)
+                    raise
+                backoff_seconds = min(30, 2 ** attempt_index)
+                await asyncio.sleep(backoff_seconds)
 
             except httpx.HTTPError as http_error:
                 if attempt_index + 1 == settings.MAX_RETRIES:
@@ -93,6 +105,16 @@ class GhaemiyehSiteClient:
         except Exception as error:
             logger.debug("Could not fetch API book info for %s: %s", source_id, error)
             return None
+
+    async def fetch_reader_page(self, source_id: str, section_id: int, page_number: int) -> Optional[Dict[str, Any]]:
+        api_url = urljoin(settings.BASE_URL, f"/api/library/ebook-reader/get-page/{source_id}")
+        response = await self._request_with_retry(
+            "GET",
+            api_url,
+            params={"page": page_number, "sectionId": section_id},
+            headers={"Accept": "application/json"},
+        )
+        return response.json()
 
     async def list_categories(self, category_id: Optional[str] = None) -> List[Dict[str, str]]:
         target_url = settings.CATEGORY_PAGE_URL

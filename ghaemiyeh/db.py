@@ -165,6 +165,14 @@ class DatabaseManager:
         self.connection.commit()
         return new_prefix
 
+    def get_existing_book_id(self, source_id: str) -> Optional[str]:
+        cursor = self.connection.execute(
+            "SELECT book_id FROM books WHERE source_id = ? AND book_id IS NOT NULL",
+            (str(source_id),),
+        )
+        row = cursor.fetchone()
+        return str(row["book_id"]) if row and row["book_id"] else None
+
     def is_book_completed(self, source_id: str) -> Optional[str]:
         cursor = self.connection.execute(
             "SELECT book_id FROM books WHERE source_id = ? AND book_id IS NOT NULL",

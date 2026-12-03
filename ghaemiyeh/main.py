@@ -141,13 +141,17 @@ async def run_crawl_batch(
             if should_resume and database.is_book_completed(source_id):
                 logger.info("Skipping already completed book source_id=%s", source_id)
                 continue
+
+            existing_book_id = database.get_existing_book_id(source_id) if should_resume else None
+            target_book_id = existing_book_id or str(next_book_id)
             try:
                 await crawler.crawl_book(
                     source_book_id=source_id,
-                    assigned_book_id=str(next_book_id),
+                    assigned_book_id=target_book_id,
                     should_resume=should_resume,
                 )
-                next_book_id += 1
+                if not existing_book_id:
+                    next_book_id += 1
             except Exception as error:
                 logger.error("Failed crawling book source_id=%s: %s", source_id, error)
     finally:
