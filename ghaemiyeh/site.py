@@ -94,8 +94,11 @@ class GhaemiyehSiteClient:
             logger.debug("Could not fetch API book info for %s: %s", source_id, error)
             return None
 
-    async def list_categories(self) -> List[Dict[str, str]]:
-        html_content = await self.fetch_html(settings.CATEGORY_PAGE_URL)
+    async def list_categories(self, category_id: Optional[str] = None) -> List[Dict[str, str]]:
+        target_url = settings.CATEGORY_PAGE_URL
+        if category_id:
+            target_url = f"{settings.CATEGORY_PAGE_URL}?category[id]={category_id}"
+        html_content = await self.fetch_html(target_url)
         return extract_categories_from_html(html_content)
 
     async def discover_books(

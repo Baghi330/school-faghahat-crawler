@@ -154,7 +154,9 @@ class DatabaseManager:
         )
         row = cursor.fetchone()
         if row and row["document_prefix"]:
-            return str(row["document_prefix"])
+            existing_prefix = str(row["document_prefix"])
+            if len(existing_prefix) <= 4:
+                return existing_prefix
 
         self.connection.execute(
             "UPDATE books SET document_prefix = ? WHERE source_id = ?",

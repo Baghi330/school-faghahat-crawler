@@ -13,7 +13,7 @@ class GhaemiyehSettings(BaseSettings):
     CATEGORY_PAGE_URL: str = "https://ghaemiyeh.com/category-page"
     USER_AGENT: str = "Mozilla/5.0 (compatible; ResearchCrawler/1.0)"
     REQUEST_TIMEOUT: int = 45
-    REQUEST_DELAY: float = 1.5
+    REQUEST_DELAY: float = 0.2
     MAX_RETRIES: int = 5
     MAX_DISCOVERY_PAGES: int = 500
     IS_RESPECT_ROBOTS: bool = False

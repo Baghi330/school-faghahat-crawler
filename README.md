@@ -87,6 +87,38 @@ python -m app.main crawl-category --category "علوم عقلی"
 python -m app.main crawl-category --category "سیاسی" --limit 5
 ```
 
+## کراول کتابخانه قائمیه
+
+پکیج `ghaemiyeh` همین ساختار خروجی فقاهت را برای سایت `ghaemiyeh.com` تولید می‌کند:
+
+```bash
+python -m ghaemiyeh.main list-categories
+python -m ghaemiyeh.main discover --limit 20
+
+# شناسه عددی کتاب (book_id) هنگام اجرا پرسیده می‌شود
+python -m ghaemiyeh.main crawl --source-book-id 700538
+python -m ghaemiyeh.main resume --source-book-id 700538
+
+# برای کراول دسته‌ای، شناسه شروع هم پرسیده می‌شود
+python -m ghaemiyeh.main crawl-all --limit 10
+
+# دیدن زیرموضوع‌های یک دسته
+python -m ghaemiyeh.main list-categories --category-id 48951
+
+# کراول بر اساس موضوع و ساب‌موضوع (با اسم یا ID)
+python -m ghaemiyeh.main crawl-category --category "اخلاق و تربیت اسلامی" --sub-category "اخلاق خانواده و اجتماع" --limit 20
+python -m ghaemiyeh.main crawl-category --category "کتب فارسی" --sub-category "اخلاق و تربیت اسلامی" --limit 20
+python -m ghaemiyeh.main crawl-category --category 48951 --sub-category 52475 --limit 20
+```
+
+اگر اسم موضوع در سطح اول پیدا نشود، ابتدا داخل «کتب فارسی» جست‌وجو می‌شود. برای کتاب‌های عربی، دسته‌ی والد را صریح بدهید: `--category "الکتب العربیة"`.
+
+کراول یک ساب‌موضوع، کتاب‌های زیرموضوع‌های آن را هم شامل می‌شود. مثلاً `52475` (اخلاق و تربیت اسلامی) کتاب‌های `52479` (اخلاق خانواده و اجتماع) را هم برمی‌گرداند.
+
+خروجی در `output/ghaemiyeh/books/<book_id>/` با فایل‌های `volume_000.jsonl`, `book.json`, `book_v0.json` و `manifest.json` ذخیره می‌شود. شناسه هر سند به شکل `۴حرف از نام کتاب + _ + ۸ کاراکتر تصادفی` است؛ مثلاً `bhar_hkiderut`.
+
+برای سریع‌تر شدن کراول، مقدار `GHAEMIYEH_REQUEST_DELAY` در `.env` قابل تنظیم است (پیش‌فرض `0.2` ثانیه).
+
 ## نکات مهم
 
 1. این نسخه فقط فایل JSON/JSONL تولید می‌کند؛ نه به Elasticsearch وصل می‌شود و نه Embedding می‌سازد.
