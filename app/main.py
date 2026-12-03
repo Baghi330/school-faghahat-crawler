@@ -119,6 +119,83 @@ async def resolve_all_excluded_source_ids(
     return all_excluded_ids, excluded_categories
 
 
+class DynamicFilterManager:
+    def __init__(
+        self,
+        exclude_file: Optional[str] = None,
+        include_file: Optional[str] = None,
+        cli_exclude_ids: Optional[str] = None,
+        cli_include_ids: Optional[str] = None,
+        current_category: Optional[str] = None,
+    ) -> None:
+        self.exclude_file_path = Path(exclude_file) if exclude_file else Path("data/exclude_books.txt")
+        self.include_file_path = Path(include_file) if include_file else Path("data/include_books.txt")
+        self.cli_exclude_ids = cli_exclude_ids
+        self.cli_include_ids = cli_include_ids
+        self.current_category = current_category
+
+        self.last_exclude_mtime: float = -1.0
+        self.last_include_mtime: float = -1.0
+
+        self.cached_excluded_ids: Set[str] = set()
+        self.cached_excluded_categories: Set[str] = set()
+        self.cached_included_ids: Set[str] = set()
+        self.cached_included_categories: Set[str] = set()
+
+    async def update_filters_if_changed(self, site_client: Optional[SiteClient] = None) -> None:
+        current_exclude_mtime = self.exclude_file_path.stat().st_mtime if self.exclude_file_path.exists() else 0.0
+        if current_exclude_mtime != self.last_exclude_mtime:
+            self.last_exclude_mtime = current_exclude_mtime
+            if site_client:
+                self.cached_excluded_ids, self.cached_excluded_categories = await resolve_all_excluded_source_ids(
+                    site_client=site_client,
+                    cli_exclude_file=str(self.exclude_file_path) if self.exclude_file_path.exists() else None,
+                    cli_exclude_ids=self.cli_exclude_ids,
+                    current_category=self.current_category,
+                )
+            else:
+                self.cached_excluded_ids, self.cached_excluded_categories = parse_exclude_file_entries(
+                    cli_exclude_file=str(self.exclude_file_path) if self.exclude_file_path.exists() else None,
+                    cli_exclude_ids=self.cli_exclude_ids,
+                )
+
+        current_include_mtime = self.include_file_path.stat().st_mtime if self.include_file_path.exists() else 0.0
+        if current_include_mtime != self.last_include_mtime:
+            self.last_include_mtime = current_include_mtime
+            if site_client and self.include_file_path.exists():
+                self.cached_included_ids, self.cached_included_categories = await resolve_all_excluded_source_ids(
+                    site_client=site_client,
+                    cli_exclude_file=str(self.include_file_path),
+                    cli_exclude_ids=self.cli_include_ids,
+                    current_category=self.current_category,
+                )
+            elif self.include_file_path.exists():
+                self.cached_included_ids, self.cached_included_categories = parse_exclude_file_entries(
+                    cli_exclude_file=str(self.include_file_path),
+                    cli_exclude_ids=self.cli_include_ids,
+                )
+            else:
+                self.cached_included_ids, self.cached_included_categories = set(), set()
+
+    async def should_crawl_book(
+        self,
+        source_id: str,
+        site_client: Optional[SiteClient] = None,
+    ) -> Tuple[bool, str]:
+        await self.update_filters_if_changed(site_client)
+
+        source_id_str = str(source_id)
+
+        if source_id_str in self.cached_excluded_ids:
+            return False, f"source_id={source_id_str} is in exclude_books.txt"
+
+        if self.cached_included_ids:
+            if source_id_str not in self.cached_included_ids:
+                return False, f"source_id={source_id_str} is not in include_books.txt"
+
+        return True, "allowed"
+
+
 def prompt_for_start_book_id(cli_value: Optional[int] = None) -> int:
     if cli_value is not None and cli_value > 0:
         return cli_value
@@ -246,24 +323,42 @@ async def execute_crawl_all(arguments: argparse.Namespace) -> None:
         start_book_id,
     )
 
+    filter_manager = DynamicFilterManager(
+        exclude_file=getattr(arguments, "exclude_file", None),
+        include_file=getattr(arguments, "include_file", None),
+        cli_exclude_ids=getattr(arguments, "exclude", None),
+        cli_include_ids=getattr(arguments, "include", None),
+    )
+
+    assigned_book_id_counter = start_book_id
     for offset, book_entry in enumerate(remaining_books):
-        current_book_id = str(start_book_id + offset)
+        source_id = str(book_entry["source_id"])
         crawler = BookCrawler()
         try:
+            should_crawl, reason = await filter_manager.should_crawl_book(
+                source_id=source_id,
+                site_client=crawler.site_client,
+            )
+            if not should_crawl:
+                logger.info("Skipping book source_id=%s (%s).", source_id, reason)
+                continue
+
+            current_book_id = str(assigned_book_id_counter)
             logger.info(
                 "[%s/%s] Crawling book source_id=%s with book_id=%s...",
                 offset + 1,
                 total_to_crawl,
-                book_entry["source_id"],
+                source_id,
                 current_book_id,
             )
             result = await crawler.crawl(
-                source_book_id=book_entry["source_id"],
+                source_book_id=source_id,
                 custom_book_id=current_book_id,
             )
-            logger.info("Successfully finished book %s: %s", book_entry["source_id"], result.get("book_id"))
+            logger.info("Successfully finished book %s: %s", source_id, result.get("book_id"))
+            assigned_book_id_counter += 1
         except Exception:
-            logger.exception("Failed to crawl book %s", book_entry["source_id"])
+            logger.exception("Failed to crawl book %s", source_id)
         finally:
             await crawler.close()
 
@@ -395,10 +490,27 @@ async def execute_crawl_category(arguments: argparse.Namespace) -> None:
         start_book_id,
     )
 
+    filter_manager = DynamicFilterManager(
+        exclude_file=getattr(arguments, "exclude_file", None),
+        include_file=getattr(arguments, "include_file", None),
+        cli_exclude_ids=getattr(arguments, "exclude", None),
+        cli_include_ids=getattr(arguments, "include", None),
+        current_category=category_list[0] if len(category_list) == 1 else None,
+    )
+
+    assigned_book_id_counter = start_book_id
     for offset, (source_id, book_url) in enumerate(remaining_books):
-        current_book_id = str(start_book_id + offset)
         crawler = BookCrawler()
         try:
+            should_crawl, reason = await filter_manager.should_crawl_book(
+                source_id=source_id,
+                site_client=crawler.site_client,
+            )
+            if not should_crawl:
+                logger.info("Skipping book source_id=%s (%s).", source_id, reason)
+                continue
+
+            current_book_id = str(assigned_book_id_counter)
             logger.info(
                 "[%s/%s] Crawling book source_id=%s with book_id=%s...",
                 offset + 1,
@@ -411,6 +523,7 @@ async def execute_crawl_category(arguments: argparse.Namespace) -> None:
                 custom_book_id=current_book_id,
             )
             logger.info("Finished book %s: %s", source_id, result.get("book_id"))
+            assigned_book_id_counter += 1
         except Exception:
             logger.exception("Failed to crawl category book %s", source_id)
         finally:
@@ -456,6 +569,18 @@ def main() -> None:
         default=None,
         help="Path to file containing excluded source book IDs (default: data/exclude_books.txt)",
     )
+    crawl_all_subparser.add_argument(
+        "--include",
+        type=str,
+        default=None,
+        help="Comma-separated source book IDs to specifically include (e.g., '12345,26186')",
+    )
+    crawl_all_subparser.add_argument(
+        "--include-file",
+        type=str,
+        default=None,
+        help="Path to file containing included source book IDs (default: data/include_books.txt)",
+    )
 
     category_subparser = subparsers.add_parser("crawl-category", help="Crawl books in one or more categories")
     category_subparser.add_argument(
@@ -492,6 +617,18 @@ def main() -> None:
         type=str,
         default=None,
         help="Path to file containing excluded source book IDs (default: data/exclude_books.txt)",
+    )
+    category_subparser.add_argument(
+        "--include",
+        type=str,
+        default=None,
+        help="Comma-separated source book IDs to specifically include (e.g., '12345,26186')",
+    )
+    category_subparser.add_argument(
+        "--include-file",
+        type=str,
+        default=None,
+        help="Path to file containing included source book IDs (default: data/include_books.txt)",
     )
 
     arguments = argument_parser.parse_args()
