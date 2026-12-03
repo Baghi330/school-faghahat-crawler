@@ -126,6 +126,7 @@ class GhaemiyehSiteClient:
 
         livewire_url = urljoin(settings.BASE_URL, "/livewire/update")
         page_iterations = 0
+        batch_per_page = 500 if (max_books == 0 or max_books >= 200) else 20
 
         while has_more and csrf_token and page_iterations < settings.MAX_DISCOVERY_PAGES:
             page_iterations += 1
@@ -134,7 +135,7 @@ class GhaemiyehSiteClient:
                 "components": [
                     {
                         "snapshot": snapshot_str,
-                        "updates": {},
+                        "updates": {"perPage": batch_per_page} if batch_per_page > 20 else {},
                         "calls": [{"path": "", "method": "loadMore", "params": []}],
                     }
                 ],

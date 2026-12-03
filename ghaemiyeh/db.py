@@ -174,7 +174,7 @@ class DatabaseManager:
         if row and row["book_id"]:
             assigned_id = str(row["book_id"])
             book_dir = Path(settings.OUTPUT_DIR) / "books" / assigned_id
-            if (book_dir / "manifest.json").exists() or (book_dir / "book.json").exists():
+            if (book_dir / "book.json").exists() or any(book_dir.glob("book_v*.json")):
                 return assigned_id
         return None
 

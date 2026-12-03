@@ -3,7 +3,6 @@ import logging
 import random
 import re
 import string
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
@@ -75,6 +74,25 @@ def create_entity_id(book_slug: str) -> str:
     return f"{book_slug}_{generate_random_identifier(8)}"
 
 
+def attach_page_ids_to_headings_tree(
+    headings_tree: List[Dict[str, Any]],
+    book_slug: str,
+    page_id_cache: Dict[int, str],
+) -> None:
+    for node in headings_tree:
+        page_num = node.get("page_number")
+        if page_num is not None:
+            if page_num not in page_id_cache:
+                page_id_cache[page_num] = create_entity_id(book_slug)
+            node["page_id"] = page_id_cache[page_num]
+        else:
+            node["page_id"] = None
+
+        children = node.get("children") or []
+        if children:
+            attach_page_ids_to_headings_tree(children, book_slug, page_id_cache)
+
+
 def classify_text_language(text: str, default_book_language: str = "fa") -> str:
     cleaned_text = (text or "").strip()
     if not cleaned_text:
@@ -132,100 +150,37 @@ def process_chunk_content(
     return content_text, content_fa_text, primary_lang
 
 
-def _convert_headings_tree(
-    toc_tree: List[Dict[str, Any]],
-    book_slug: str,
-    page_id_cache: Dict[int, str],
-) -> List[Dict[str, Any]]:
-    section_order = 0
+def _build_page_to_heading_mapping(toc_tree: List[Dict[str, Any]]) -> Dict[int, List[str]]:
+    events: List[Tuple[int, List[str]]] = []
 
-    def convert_nodes(nodes: List[Dict[str, Any]], level: int) -> List[Dict[str, Any]]:
-        nonlocal section_order
-        converted_nodes: List[Dict[str, Any]] = []
+    def walk_nodes(nodes: List[Dict[str, Any]], ancestors: List[str]) -> None:
         for node in nodes:
-            section_order += 1
-            raw_page_order = int(node.get("page_order") or 0)
-            page_number = raw_page_order if raw_page_order > 0 else None
-            page_id = None
-            if page_number is not None:
-                if page_number not in page_id_cache:
-                    page_id_cache[page_number] = create_entity_id(book_slug)
-                page_id = page_id_cache[page_number]
+            current_title = str(node.get("title", "")).strip()
+            current_path = ancestors + ([current_title] if current_title else [])
+            page_number = int(node.get("page_number") or 0)
+            if page_number > 0 and current_path:
+                events.append((page_number, current_path))
+            children = node.get("children") or []
+            if children:
+                walk_nodes(children, current_path)
 
-            converted_nodes.append(
-                {
-                    "page_number": page_number,
-                    "level": level,
-                    "title": str(node.get("title", "")).strip(),
-                    "section_order": section_order,
-                    "children": convert_nodes(node.get("children") or [], level + 1),
-                    "page_id": page_id,
-                }
-            )
-        return converted_nodes
+    walk_nodes(toc_tree, [])
+    events.sort(key=lambda item: item[0])
 
-    return convert_nodes(toc_tree, 1)
+    mapping: Dict[int, List[str]] = {}
+    for page_number, path in events:
+        mapping[page_number] = path
+    return mapping
 
 
-def _build_page_to_heading_mapping(headings_tree: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    flattened_entries: List[Dict[str, Any]] = []
-
-    def walk_nodes(
-        nodes: List[Dict[str, Any]],
-        ancestors: List[str],
-        parent_section_id: Optional[str],
-        inherited_bab: Optional[str],
-    ) -> None:
-        for node in nodes:
-            node_title = node["title"]
-            page_number = node.get("page_number")
-            section_order = node.get("section_order", 1)
-            current_path = ancestors + [node_title]
-
-            current_bab = inherited_bab
-            if any(keyword in node_title for keyword in ["باب", "درس"]):
-                current_bab = node_title
-
-            if page_number is not None:
-                flattened_entries.append(
-                    {
-                        "child_id": f"child_{section_order}",
-                        "section": node_title,
-                        "parent_section_id": parent_section_id or f"sec_{section_order}",
-                        "child_path": " / ".join(current_path),
-                        "headings": list(current_path),
-                        "page_number": page_number,
-                        "bab": current_bab,
-                    }
-                )
-
-            walk_nodes(
-                node.get("children", []),
-                current_path,
-                f"sec_{section_order}",
-                current_bab,
-            )
-
-    walk_nodes(headings_tree, [], None, None)
-    flattened_entries.sort(key=lambda item: item["page_number"])
-    return flattened_entries
-
-
-def _find_heading_for_page(
-    page_order: int,
-    sorted_page_mappings: List[Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
-    if not sorted_page_mappings:
-        return None
-
-    matched_entry: Optional[Dict[str, Any]] = None
-    for candidate in sorted_page_mappings:
-        if candidate["page_number"] <= page_order:
-            matched_entry = candidate
+def _find_heading_for_page(page_order: int, ordered_mappings: List[Tuple[int, List[str]]]) -> List[str]:
+    active_path: List[str] = []
+    for start_page_order, path in ordered_mappings:
+        if start_page_order <= page_order:
+            active_path = path
         else:
             break
-
-    return matched_entry
+    return active_path
 
 
 def _count_toc_nodes(toc_tree: List[Dict[str, Any]]) -> int:
@@ -294,10 +249,8 @@ class GhaemiyehBookCrawler:
             category=resolved_category,
             assigned_book_id=assigned_book_id,
         )
-        document_prefix = self.database.get_or_set_document_prefix(
-            source_book_id,
-            generate_book_slug(title or f"book_{source_book_id}"),
-        )
+        new_document_prefix = generate_book_slug(title or f"book_{source_book_id}")
+        book_slug = self.database.get_or_set_document_prefix(source_book_id, new_document_prefix)
 
         book_directory = Path(settings.OUTPUT_DIR) / "books" / str(book_id)
         book_directory.mkdir(parents=True, exist_ok=True)
@@ -307,26 +260,23 @@ class GhaemiyehBookCrawler:
         if not title and parsed_book.get("title"):
             title = parsed_book["title"]
 
-        page_id_cache: Dict[int, str] = {}
-        toc_tree = _convert_headings_tree(
-            parsed_book.get("toc", []),
-            document_prefix,
-            page_id_cache,
-        )
+        toc_tree = parsed_book.get("toc", [])
         pages = parsed_book.get("pages", [])
         headings_count = _count_toc_nodes(toc_tree)
 
-        ordered_heading_mappings = _build_page_to_heading_mapping(toc_tree)
+        page_id_cache: Dict[int, str] = {}
+        if toc_tree:
+            attach_page_ids_to_headings_tree(toc_tree, book_slug, page_id_cache)
+
+        page_heading_map = _build_page_to_heading_mapping(toc_tree)
+        ordered_heading_mappings = sorted(page_heading_map.items(), key=lambda item: item[0])
 
         export_volume_number = 0
         volume_output_file = book_directory / f"volume_{export_volume_number:03d}.jsonl"
         completed_pages = self.database.get_completed_pages(source_book_id, export_volume_number) if should_resume else set()
 
-        legacy_volume_output_file = book_directory / "volume_001.jsonl"
         if not should_resume and volume_output_file.exists():
             volume_output_file.unlink()
-        if legacy_volume_output_file.exists():
-            legacy_volume_output_file.unlink()
 
         total_pages_saved = 0
         total_chunks_saved = 0
@@ -363,31 +313,27 @@ class GhaemiyehBookCrawler:
                     )
                     continue
 
-                matching_heading_entry = _find_heading_for_page(page_order, ordered_heading_mappings)
-                section_title = matching_heading_entry["section"] if matching_heading_entry else None
-                parent_section_id = matching_heading_entry["parent_section_id"] if matching_heading_entry else None
-                child_id = matching_heading_entry["child_id"] if matching_heading_entry else None
-                child_path = matching_heading_entry["child_path"] if matching_heading_entry else None
-                headings_list = matching_heading_entry["headings"] if matching_heading_entry else None
-                bab_title = matching_heading_entry.get("bab") if matching_heading_entry else None
-                page_heading = headings_list[-1] if headings_list else None
+                headings_path = _find_heading_for_page(page_order, ordered_heading_mappings)
+                section_title = headings_path[0] if headings_path else None
+                bab_title = headings_path[1] if len(headings_path) > 1 else None
+                page_heading = headings_path[-1] if headings_path else None
 
                 if page_order not in page_id_cache:
-                    page_id_cache[page_order] = create_entity_id(document_prefix)
+                    page_id_cache[page_order] = create_entity_id(book_slug)
                 page_identifier = page_id_cache[page_order]
-                chunk_records: List[Dict[str, Any]] = []
 
+                chunk_records: List[Dict[str, Any]] = []
                 for sub_order, raw_chunk in enumerate(chunks, start=1):
                     content_text, content_fa_text, detected_lang = process_chunk_content(
                         raw_chunk,
                         default_book_language=default_language,
                     )
-                    chunk_id = page_identifier if sub_order == 1 else create_entity_id(document_prefix)
+                    chunk_document_id = page_identifier if sub_order == 1 else create_entity_id(book_slug)
                     record = {
-                        "id": chunk_id,
+                        "id": chunk_document_id,
                         "main_type": resolved_category,
                         "sub_type": "book_page",
-                        "book_id": int(book_id) if str(book_id).isdigit() else book_id,
+                        "book_id": str(book_id),
                         "content": content_text,
                         "content_fa": content_fa_text,
                         "content_xml": None,
@@ -420,14 +366,14 @@ class GhaemiyehBookCrawler:
                         "ref_cursor": None,
                         "ref_key": None,
                         "ref_url": None,
-                        "headings": headings_list,
+                        "headings": headings_path if headings_path else None,
                         "sub_order": sub_order,
                         "page_order": page_order,
                         "page_chunk_count": len(chunks),
                         "page_id": page_identifier,
-                        "child_id": child_id,
-                        "child_path": child_path,
-                        "parent_section_id": parent_section_id,
+                        "child_id": None,
+                        "child_path": None,
+                        "parent_section_id": None,
                         "interpretations": [],
                         "ai_subject": None,
                         "ai_translate": None,
@@ -464,7 +410,7 @@ class GhaemiyehBookCrawler:
 
             except Exception as error:
                 logger.exception("Failed processing page %s of book %s", page_order, source_book_id)
-                encountered_errors.append({"url": show_book_url, "error": str(error)})
+                encountered_errors.append({"page": str(page_order), "error": str(error)})
                 self.database.mark_page_status(
                     source_book_id,
                     export_volume_number,
@@ -489,7 +435,6 @@ class GhaemiyehBookCrawler:
             },
             "book_title": title,
             "volume_number": export_volume_number,
-            "total_volumes": 1,
             "section_count": headings_count,
             "page_count": actual_pages_count,
             "child_order": 1,
@@ -501,20 +446,6 @@ class GhaemiyehBookCrawler:
         self.write_atomic_json(book_directory / "book.json", volume_book_data)
         self.write_atomic_json(book_directory / "book_v0.json", volume_book_data)
 
-        manifest_data = {
-            "book_id": int(book_id) if str(book_id).isdigit() else book_id,
-            "book_title": title,
-            "author": author or None,
-            "main_type": resolved_category,
-            "total_volumes": 1,
-            "crawl_updated_at": datetime.now(timezone.utc).isoformat(),
-            "last_run_pages_saved": total_pages_saved,
-            "last_run_chunks_saved": total_chunks_saved,
-            "errors": encountered_errors,
-            "files": sorted(file_path.name for file_path in book_directory.glob("*.json*") if file_path.name != "manifest.json"),
-        }
-        self.write_atomic_json(book_directory / "manifest.json", manifest_data)
-
         logger.info(
             "Finished book_id=%s (source=%s): pages=%s chunks=%s",
             book_id,
@@ -525,9 +456,8 @@ class GhaemiyehBookCrawler:
 
         return {
             "book_id": str(book_id),
-            "document_prefix": document_prefix,
+            "document_prefix": book_slug,
             "source_book_id": source_book_id,
-            "is_single_volume": True,
             "headings_count": headings_count,
             "pages_saved_this_run": total_pages_saved,
             "chunks_saved_this_run": total_chunks_saved,

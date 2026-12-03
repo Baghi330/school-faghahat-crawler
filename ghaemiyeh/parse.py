@@ -97,6 +97,17 @@ def extract_books_from_category_snapshot(snapshot_json: str, base_url: str) -> T
     return extracted_books, has_more
 
 
+LANGUAGE_ROOT_CATEGORY_IDS = {
+    "48948", "48949", "48951", "48953", "48955", "48957",
+    "48959", "48961", "48963", "48965", "48967", "57094", "57096", "57098",
+}
+
+
+def strip_category_number_prefix(category_name: str) -> str:
+    cleaned = clean_text(category_name)
+    return re.sub(r"^\d+\s*[-–]\s*", "", cleaned).strip() or cleaned
+
+
 def extract_show_book_metadata(show_book_html: str, base_url: str, source_url: str = "") -> Dict[str, Any]:
     soup = BeautifulSoup(show_book_html, "lxml")
 
@@ -108,12 +119,25 @@ def extract_show_book_metadata(show_book_html: str, base_url: str, source_url: s
         book_title = clean_text(soup.title.string)
 
     author_name = ""
-    category_parts: List[str] = []
+    category_items: List[Tuple[str, str]] = []
+    seen_category_ids = set()
     for anchor in soup.select('a[href*="category[id]="]'):
+        href = str(anchor.get("href", ""))
+        match = re.search(r"category\[id\]=(\d+)", href)
+        cat_id = match.group(1) if match else ""
         text = clean_text(anchor.get_text(" ", strip=True))
-        if text and text not in category_parts:
-            category_parts.append(text)
-    category_name = " > ".join(category_parts) if category_parts else ""
+        if text and cat_id not in seen_category_ids:
+            seen_category_ids.add(cat_id)
+            category_items.append((cat_id, text))
+
+    main_category = ""
+    for cat_id, cat_text in category_items:
+        if cat_id in LANGUAGE_ROOT_CATEGORY_IDS:
+            continue
+        main_category = strip_category_number_prefix(cat_text)
+        break
+    if not main_category and category_items:
+        main_category = strip_category_number_prefix(category_items[0][1])
 
     html_download_url: Optional[str] = None
     for anchor in soup.select('a[href*="/library/download/"]'):
@@ -146,7 +170,7 @@ def extract_show_book_metadata(show_book_html: str, base_url: str, source_url: s
     return {
         "title": book_title,
         "author": author_name,
-        "category": category_name,
+        "category": main_category,
         "html_download_url": html_download_url,
         "other_volume_ids": other_volume_ids,
         "source_url": source_url,
@@ -167,6 +191,7 @@ def _extract_toc_tree(soup: BeautifulSoup, page_id_to_order: Dict[str, int]) -> 
 
     root_nodes: List[Dict[str, Any]] = []
     level_stack: List[Tuple[int, Dict[str, Any]]] = []
+    section_counter = 0
 
     for list_item in toc_nav.select("li"):
         anchor = list_item.find("a", href=True)
@@ -180,22 +205,24 @@ def _extract_toc_tree(soup: BeautifulSoup, page_id_to_order: Dict[str, int]) -> 
         target_id = href[1:] if href.startswith("#") else href
         page_order = page_id_to_order.get(target_id, 0)
 
-        level = 0
+        raw_level = 0
         for class_name in list_item.get("class", []):
             level_match = re.match(r"lvl(\d+)", str(class_name))
             if level_match:
-                level = int(level_match.group(1))
+                raw_level = int(level_match.group(1))
                 break
 
+        section_counter += 1
         node: Dict[str, Any] = {
+            "page_number": page_order if page_order > 0 else None,
+            "level": raw_level + 1,
             "title": title,
-            "target_id": target_id,
-            "page_order": page_order,
-            "level": level,
+            "section_order": section_counter,
             "children": [],
+            "page_id": None,
         }
 
-        while level_stack and level_stack[-1][0] >= level:
+        while level_stack and level_stack[-1][0] >= raw_level:
             level_stack.pop()
 
         if level_stack:
@@ -203,7 +230,7 @@ def _extract_toc_tree(soup: BeautifulSoup, page_id_to_order: Dict[str, int]) -> 
         else:
             root_nodes.append(node)
 
-        level_stack.append((level, node))
+        level_stack.append((raw_level, node))
 
     return root_nodes
 

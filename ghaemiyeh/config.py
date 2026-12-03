@@ -15,7 +15,7 @@ class GhaemiyehSettings(BaseSettings):
     REQUEST_TIMEOUT: int = 45
     REQUEST_DELAY: float = 0.2
     MAX_RETRIES: int = 5
-    MAX_DISCOVERY_PAGES: int = 500
+    MAX_DISCOVERY_PAGES: int = 5000
     IS_RESPECT_ROBOTS: bool = False
 
     CHUNK_TARGET_TOKENS: int = 450
