@@ -48,7 +48,21 @@ class GhaemiyehSiteClient:
                 response = await self.http_client.request(method, url, **kwargs)
                 self.last_request_timestamp = asyncio.get_running_loop().time()
 
-                if response.status_code in (429, 500, 502, 503, 504):
+                if response.status_code == 429:
+                    retry_after_header = response.headers.get("Retry-After", "").strip()
+                    if retry_after_header.isdigit():
+                        backoff_seconds = min(65, max(5, int(retry_after_header) + 1))
+                    else:
+                        backoff_seconds = min(60, 10 * (attempt_index + 1))
+                    logger.warning(
+                        "HTTP 429 for %s. Retrying in %s seconds...",
+                        url,
+                        backoff_seconds,
+                    )
+                    await asyncio.sleep(backoff_seconds)
+                    continue
+
+                if response.status_code in (500, 502, 503, 504):
                     backoff_seconds = min(30, 2 ** attempt_index)
                     logger.warning(
                         "HTTP %s for %s. Retrying in %s seconds...",

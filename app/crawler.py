@@ -1,3 +1,4 @@
+import gc
 import json
 import logging
 import random
@@ -358,6 +359,7 @@ class BookCrawler:
                 try:
                     page_html = await self.site_client.fetch_html(page_url)
                     page_heading, paragraphs, footnotes = extract_page_content(page_html)
+                    del page_html
 
                     if not paragraphs:
                         consecutive_empty_pages_count += 1
@@ -556,6 +558,7 @@ class BookCrawler:
             "files": sorted(file_path.name for file_path in book_directory.glob("*.json*") if file_path.name != "manifest.json"),
         }
         self.write_atomic_json(book_directory / "manifest.json", manifest_data)
+        gc.collect()
 
         return {
             "book_id": str(book_id),

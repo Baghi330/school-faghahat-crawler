@@ -1,3 +1,4 @@
+import gc
 import html as html_lib
 import json
 import logging
@@ -368,10 +369,12 @@ class GhaemiyehBookCrawler:
             temp_html_path.replace(html_file_path)
 
             parsed_book = parse_downloaded_book_html(downloaded_html)
+            del downloaded_html
             if not title and parsed_book.get("title"):
                 title = parsed_book["title"]
             toc_tree = parsed_book.get("toc", [])
             pages = parsed_book.get("pages", [])
+            del parsed_book
         else:
             parsed_book = await self._fetch_book_from_reader_api(source_book_id, title, api_info or {})
             toc_tree = parsed_book["toc"]
@@ -381,6 +384,8 @@ class GhaemiyehBookCrawler:
             temp_html_path = html_file_path.with_suffix(".html.tmp")
             temp_html_path.write_text(generated_html, encoding="utf-8")
             temp_html_path.replace(html_file_path)
+            del generated_html
+            del parsed_book
         headings_count = _count_toc_nodes(toc_tree)
 
         page_id_cache: Dict[int, str] = {}
@@ -565,6 +570,11 @@ class GhaemiyehBookCrawler:
 
         self.write_atomic_json(book_directory / "book.json", volume_book_data)
         self.write_atomic_json(book_directory / "book_v0.json", volume_book_data)
+
+        del pages
+        del toc_tree
+        del page_id_cache
+        gc.collect()
 
         logger.info(
             "Finished book_id=%s (source=%s): pages=%s chunks=%s",

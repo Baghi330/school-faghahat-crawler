@@ -279,31 +279,39 @@ def _extract_single_page(page_div: Tag, page_order: int) -> Dict[str, Any]:
     }
 
 
+def _strip_heavy_assets_for_parsing(raw_html: str) -> str:
+    stripped = re.sub(r"<style\b[^>]*>.*?</style>", "", raw_html, flags=re.DOTALL | re.IGNORECASE)
+    return re.sub(r"data:image/[^;\"'\s>]+;base64,[A-Za-z0-9+/=]+", "", stripped)
+
+
 def parse_downloaded_book_html(book_html: str) -> Dict[str, Any]:
-    soup = BeautifulSoup(book_html, "lxml")
+    lightweight_html = _strip_heavy_assets_for_parsing(book_html)
+    soup = BeautifulSoup(lightweight_html, "lxml")
+    try:
+        title = ""
+        title_h1 = soup.select_one("header.title-page h1")
+        if title_h1:
+            title = clean_text(title_h1.get_text(" ", strip=True))
+        elif soup.title and soup.title.string:
+            title = clean_text(soup.title.string)
 
-    title = ""
-    title_h1 = soup.select_one("header.title-page h1")
-    if title_h1:
-        title = clean_text(title_h1.get_text(" ", strip=True))
-    elif soup.title and soup.title.string:
-        title = clean_text(soup.title.string)
+        page_elements = soup.select("div.page")
+        page_id_to_order: Dict[str, int] = {}
+        for index, page_div in enumerate(page_elements, start=1):
+            element_id = str(page_div.get("id", "")).strip()
+            if element_id:
+                page_id_to_order[element_id] = index
 
-    page_elements = soup.select("div.page")
-    page_id_to_order: Dict[str, int] = {}
-    for index, page_div in enumerate(page_elements, start=1):
-        element_id = str(page_div.get("id", "")).strip()
-        if element_id:
-            page_id_to_order[element_id] = index
+        toc_tree = _extract_toc_tree(soup, page_id_to_order)
 
-    toc_tree = _extract_toc_tree(soup, page_id_to_order)
+        parsed_pages: List[Dict[str, Any]] = []
+        for index, page_div in enumerate(page_elements, start=1):
+            parsed_pages.append(_extract_single_page(page_div, index))
 
-    parsed_pages: List[Dict[str, Any]] = []
-    for index, page_div in enumerate(page_elements, start=1):
-        parsed_pages.append(_extract_single_page(page_div, index))
-
-    return {
-        "title": title,
-        "toc": toc_tree,
-        "pages": parsed_pages,
-    }
+        return {
+            "title": title,
+            "toc": toc_tree,
+            "pages": parsed_pages,
+        }
+    finally:
+        soup.decompose()
