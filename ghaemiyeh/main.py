@@ -188,13 +188,37 @@ def build_argument_parser() -> argparse.ArgumentParser:
     crawl_all_parser.add_argument("--start-id", type=int, default=None, help="Starting internal book_id")
     crawl_all_parser.add_argument("--no-resume", action="store_true", help="Re-crawl completed books")
 
+    for subparser in (discover_parser, list_parser, crawl_parser, resume_parser, crawl_all_parser):
+        subparser.add_argument("--output-dir", type=str, default=None, help="Custom output directory")
+        subparser.add_argument("--db-path", type=str, default=None, help="Custom SQLite database path")
+
     return parser
+
+
+def apply_storage_overrides(args: argparse.Namespace) -> None:
+    custom_output_dir = getattr(args, "output_dir", None)
+    custom_db_path = getattr(args, "db_path", None)
+    category_id = getattr(args, "category_id", None)
+
+    if custom_output_dir:
+        settings.OUTPUT_DIR = custom_output_dir
+        if not custom_db_path:
+            folder_name = Path(custom_output_dir).name or "ghaemiyeh_custom"
+            settings.SQLITE_PATH = f"data/{folder_name}.sqlite3"
+    elif category_id == "48953":
+        settings.OUTPUT_DIR = "output/ghaemiyeh_arabic"
+        if not custom_db_path:
+            settings.SQLITE_PATH = "data/ghaemiyeh_arabic.sqlite3"
+
+    if custom_db_path:
+        settings.SQLITE_PATH = custom_db_path
 
 
 def main() -> None:
     configure_logging()
     parser = build_argument_parser()
     args = parser.parse_args()
+    apply_storage_overrides(args)
 
     if args.command == "list-categories":
         asyncio.run(run_list_categories())
