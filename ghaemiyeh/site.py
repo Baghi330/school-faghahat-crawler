@@ -107,6 +107,10 @@ class GhaemiyehSiteClient:
         response = await self._request_with_retry("GET", url)
         return response.text
 
+    async def fetch_binary(self, url: str) -> bytes:
+        response = await self._request_with_retry("GET", url)
+        return response.content
+
     async def fetch_book_info_api(self, source_id: str) -> Optional[Dict[str, Any]]:
         api_url = urljoin(settings.BASE_URL, f"/api/library/ebook-reader/get-book-info/{source_id}")
         try:

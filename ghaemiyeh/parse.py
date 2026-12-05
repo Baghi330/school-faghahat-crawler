@@ -147,6 +147,11 @@ def extract_show_book_metadata(show_book_html: str, base_url: str, source_url: s
             html_download_url = urljoin(base_url, href)
             break
 
+    cover_url: Optional[str] = None
+    cover_img = soup.select_one('img[src*="book-cover"]')
+    if cover_img and cover_img.get("src"):
+        cover_url = urljoin(base_url, str(cover_img["src"]).strip())
+
     snapshot_str = extract_livewire_snapshot(show_book_html, "components.show-book")
     other_volume_ids: List[str] = []
     if snapshot_str:
@@ -172,6 +177,7 @@ def extract_show_book_metadata(show_book_html: str, base_url: str, source_url: s
         "author": author_name,
         "category": main_category,
         "html_download_url": html_download_url,
+        "cover_url": cover_url,
         "other_volume_ids": other_volume_ids,
         "source_url": source_url,
     }

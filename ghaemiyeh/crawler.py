@@ -7,7 +7,7 @@ import re
 import string
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -305,6 +305,22 @@ class GhaemiyehBookCrawler:
         )
         return {"toc": toc_tree, "pages": pages, "html": full_html}
 
+    async def _download_cover_image(self, cover_url: Optional[str], book_directory: Path) -> None:
+        if not cover_url:
+            return
+        try:
+            image_bytes = await self.site_client.fetch_binary(cover_url)
+            if not image_bytes:
+                return
+            parsed_path = Path(urlparse(cover_url).path)
+            extension = parsed_path.suffix.lower() if parsed_path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") else ".jpg"
+            cover_path = book_directory / f"cover{extension}"
+            temp_cover_path = cover_path.with_suffix(extension + ".tmp")
+            temp_cover_path.write_bytes(image_bytes)
+            temp_cover_path.replace(cover_path)
+        except Exception as error:
+            logger.warning("Could not download cover image %s: %s", cover_url, error)
+
     async def crawl_book(
         self,
         source_book_id: str,
@@ -348,6 +364,11 @@ class GhaemiyehBookCrawler:
 
         book_directory = Path(settings.OUTPUT_DIR) / "books" / str(book_id)
         book_directory.mkdir(parents=True, exist_ok=True)
+
+        cover_url = (api_info.get("cover") if api_info else None) or metadata.get("cover_url")
+        if cover_url:
+            cover_url = urljoin(settings.BASE_URL, str(cover_url).strip())
+        await self._download_cover_image(cover_url, book_directory)
 
         downloaded_html: Optional[str] = None
         if html_download_url:
