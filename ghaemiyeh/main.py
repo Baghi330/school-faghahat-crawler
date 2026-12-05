@@ -4,10 +4,12 @@ import json
 import logging
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urljoin
 
 from ghaemiyeh.config import settings
 from ghaemiyeh.crawler import GhaemiyehBookCrawler
 from ghaemiyeh.db import DatabaseManager
+from ghaemiyeh.parse import extract_show_book_metadata
 from ghaemiyeh.site import GhaemiyehSiteClient
 
 logger = logging.getLogger("ghaemiyeh_crawler")
@@ -159,6 +161,46 @@ async def run_crawl_batch(
         database.close()
 
 
+async def run_download_covers(limit: int) -> None:
+    database = DatabaseManager()
+    site_client = GhaemiyehSiteClient()
+    crawler = GhaemiyehBookCrawler(database=database, site_client=site_client)
+    downloaded_count = 0
+    try:
+        books = database.list_books(limit=0)
+        for book in books:
+            book_id = book.get("book_id")
+            source_id = str(book.get("source_id") or "").strip()
+            if not book_id or not source_id:
+                continue
+
+            book_dir = Path(settings.OUTPUT_DIR) / "books" / str(book_id)
+            if not book_dir.exists() or any(book_dir.glob("cover.*")):
+                continue
+
+            try:
+                api_info = await site_client.fetch_book_info_api(source_id)
+                cover_url = api_info.get("cover") if api_info else None
+                if not cover_url:
+                    show_html = await site_client.fetch_show_book_html(source_id)
+                    meta = extract_show_book_metadata(show_html, settings.BASE_URL)
+                    cover_url = meta.get("cover_url")
+                if cover_url:
+                    cover_url = urljoin(settings.BASE_URL, str(cover_url).strip())
+                    await crawler._download_cover_image(cover_url, book_dir)
+                    if any(book_dir.glob("cover.*")):
+                        downloaded_count += 1
+                        logger.info("Downloaded cover for book_id=%s (source=%s)", book_id, source_id)
+                if limit > 0 and downloaded_count >= limit:
+                    break
+            except Exception as error:
+                logger.warning("Failed downloading cover for book_id=%s (source=%s): %s", book_id, source_id, error)
+        logger.info("Finished downloading missing covers: total=%s", downloaded_count)
+    finally:
+        await site_client.close()
+        database.close()
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Ghaemiyeh Digital Library Crawler")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -188,7 +230,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
     crawl_all_parser.add_argument("--start-id", type=int, default=None, help="Starting internal book_id")
     crawl_all_parser.add_argument("--no-resume", action="store_true", help="Re-crawl completed books")
 
-    for subparser in (discover_parser, list_parser, crawl_parser, resume_parser, crawl_all_parser):
+    covers_parser = subparsers.add_parser("download-covers", help="Download missing cover images for existing books")
+    covers_parser.add_argument("--limit", type=int, default=0, help="Max covers to download (0 = no limit)")
+
+    for subparser in (discover_parser, list_parser, crawl_parser, resume_parser, crawl_all_parser, covers_parser):
         subparser.add_argument("--output-dir", type=str, default=None, help="Custom output directory")
         subparser.add_argument("--db-path", type=str, default=None, help="Custom SQLite database path")
 
@@ -253,6 +298,8 @@ def main() -> None:
                 start_book_id=args.start_id,
             )
         )
+    elif args.command == "download-covers":
+        asyncio.run(run_download_covers(limit=args.limit))
 
 
 if __name__ == "__main__":
