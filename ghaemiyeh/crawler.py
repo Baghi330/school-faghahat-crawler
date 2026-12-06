@@ -374,11 +374,12 @@ class GhaemiyehBookCrawler:
         if html_download_url:
             try:
                 downloaded_html = await self.site_client.fetch_html(html_download_url)
-            except httpx.HTTPStatusError as status_error:
-                if status_error.response.status_code == 404 and api_info and api_info.get("sections"):
+            except Exception as download_error:
+                if api_info and api_info.get("sections"):
                     logger.warning(
-                        "Download HTML returned 404 for book %s; falling back to ebook-reader API...",
+                        "Download HTML failed for book %s (%s); falling back to ebook-reader API...",
                         source_book_id,
+                        download_error,
                     )
                 else:
                     raise
