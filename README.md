@@ -144,3 +144,6 @@ python -m ghaemiyeh.main crawl-category --category 48951 --sub-category 52475 --
 ## قالب هر خط JSONL
 
 هر خط یک سند Chunk است و برای مرحله بعدی Import/Embedding قابل استفاده خواهد بود. فیلدهای اصلی شامل `id`, `book_id`, `book_title`, `volume_number`, `page_number`, `page_order`, `page_id`, `page_chunk_count`, `sub_order`, `child_order`, `content`, `lang`, `meta_info` و `footnotes` هستند.
+
+
+کتب فارسی تا ایدی 1012290 عکس ندارند
