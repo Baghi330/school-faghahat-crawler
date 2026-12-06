@@ -2,6 +2,8 @@ import argparse
 import asyncio
 import json
 import logging
+import re
+import shutil
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urljoin
@@ -201,6 +203,69 @@ async def run_download_covers(limit: int) -> None:
         database.close()
 
 
+def run_rebuild_db() -> None:
+    db_path = Path(settings.SQLITE_PATH)
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(str(db_path) + suffix)
+        if candidate.exists():
+            backup_path = Path(str(candidate) + ".corrupt.bak")
+            shutil.move(str(candidate), str(backup_path))
+            logger.info("Moved existing database file %s -> %s", candidate, backup_path)
+
+    database = DatabaseManager()
+    books_root = Path(settings.OUTPUT_DIR) / "books"
+    restored_count = 0
+    try:
+        if books_root.exists():
+            for book_dir in sorted(books_root.iterdir()):
+                if not book_dir.is_dir():
+                    continue
+                book_json_path = book_dir / "book.json"
+                if not book_json_path.exists():
+                    book_json_path = book_dir / "book_v0.json"
+                if not book_json_path.exists():
+                    continue
+
+                try:
+                    book_data = json.loads(book_json_path.read_text(encoding="utf-8"))
+                    ref_url = str(book_data.get("ref_url") or "")
+                    source_match = re.search(r"/show-book/(\d+)", ref_url)
+                    if not source_match:
+                        continue
+                    source_id = source_match.group(1)
+                    book_id = str(book_data.get("book_id") or book_dir.name)
+                    title = str(book_data.get("book_title") or "")
+                    author = str(book_data.get("author") or "")
+                    category = str(book_data.get("main_type") or "")
+
+                    database.register_book(
+                        source_id=source_id,
+                        title=title,
+                        author=author,
+                        url=ref_url,
+                        category=category,
+                        assigned_book_id=book_id,
+                    )
+
+                    jsonl_path = book_dir / "volume_000.jsonl"
+                    if jsonl_path.exists():
+                        with open(jsonl_path, "r", encoding="utf-8") as jsonl_file:
+                            first_line = jsonl_file.readline().strip()
+                        if first_line:
+                            first_record = json.loads(first_line)
+                            chunk_id = str(first_record.get("id") or "")
+                            if "_" in chunk_id:
+                                database.get_or_set_document_prefix(source_id, chunk_id.split("_", 1)[0])
+
+                    restored_count += 1
+                except Exception as error:
+                    logger.warning("Skipping %s during rebuild: %s", book_dir.name, error)
+
+        logger.info("Rebuilt SQLite database at %s with %s books from %s", settings.SQLITE_PATH, restored_count, books_root)
+    finally:
+        database.close()
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Ghaemiyeh Digital Library Crawler")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -233,7 +298,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
     covers_parser = subparsers.add_parser("download-covers", help="Download missing cover images for existing books")
     covers_parser.add_argument("--limit", type=int, default=0, help="Max covers to download (0 = no limit)")
 
-    for subparser in (discover_parser, list_parser, crawl_parser, resume_parser, crawl_all_parser, covers_parser):
+    rebuild_parser = subparsers.add_parser("rebuild-db", help="Rebuild corrupted SQLite database from existing output books")
+    rebuild_parser.add_argument("--category-id", type=str, default=None, help="Optional category ID (e.g. 48953 for Arabic)")
+
+    for subparser in (discover_parser, list_parser, crawl_parser, resume_parser, crawl_all_parser, covers_parser, rebuild_parser):
         subparser.add_argument("--output-dir", type=str, default=None, help="Custom output directory")
         subparser.add_argument("--db-path", type=str, default=None, help="Custom SQLite database path")
 
@@ -300,6 +368,8 @@ def main() -> None:
         )
     elif args.command == "download-covers":
         asyncio.run(run_download_covers(limit=args.limit))
+    elif args.command == "rebuild-db":
+        run_rebuild_db()
 
 
 if __name__ == "__main__":
